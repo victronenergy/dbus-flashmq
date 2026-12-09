@@ -255,8 +255,6 @@ int main(int argc, char **argv)
     struct epoll_event events[MAX_EVENTS];
     memset(&events, 0, sizeof (struct epoll_event)*MAX_EVENTS);
 
-    GuiCustomizations g;
-    g.scan();
 
     while (true)
     {

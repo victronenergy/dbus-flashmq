@@ -5,12 +5,14 @@
 #include <vector>
 #include <unordered_map>
 #include <filesystem>
-#include <optional>
+#include "types.h"
 
 namespace dbus_flashmq
 {
 
-constexpr std::string_view apps_path("/data/apps/enabled/");
+// The roots of the extension manager's collections: apps in <root>/GxApps/<ID>, the partner pack in <root>/GxPartnerPack/<ID>.
+constexpr std::string_view gx_apps_root("/run/venus-extension-manager/");
+constexpr std::string_view gx_partner_pack_root("/data/conf/");
 
 struct GuiCustomizationChunk
 {
@@ -33,7 +35,7 @@ struct GuiCustomizationEntry
     static std::vector<GuiCustomizationChunk> calculate_chunks(const std::filesystem::path &blob_file_path);
 
 public:
-    GuiCustomizationEntry(const std::filesystem::path &dir_path);
+    GuiCustomizationEntry(const std::string &name, const std::filesystem::path &dir_path);
 
 
 };
@@ -65,19 +67,36 @@ public:
  *
  * N/<portalid>/GuiCustomizations/DeviceListExample/Apps/Chunks/0
  *     {"base64":"dV9Ig....p9Cg=="}
+ *
+ * The plugins are those of the apps and partner pack com.victronenergy.extensionmanager has enabled (/GxApps/<ID>/Enable or
+ * /GxPartnerPack/<ID>/Enable is 1). Each lists its plugins in /GxApps/<ID>/GuiV2Plugins or
+ * /GxPartnerPack/<ID>/GuiV2Plugins, named "<ID>.<NAME>", and the extension manager installs each one as
+ * /run/venus-extension-manager/GxApps/<ID>/gui-v2/<ID>.<NAME>.json or /data/conf/GxPartnerPack/<ID>/gui-v2/<ID>.<NAME>.json.
+ * Published names are these plugin names.
  */
 class GuiCustomizations
 {
-    std::optional<std::unordered_map<std::string, GuiCustomizationEntry>> m_apps_cache;
-    std::optional<size_t> m_apps_cache_hash;
+    // An app, as the extension manager's items say.
+    struct App
+    {
+        bool enabled = false;
+        std::vector<std::string> plugins;
+    };
 
-    static std::optional<size_t> get_cache_key();
-    void scan_private();
+    std::filesystem::path m_apps_root;
+    std::filesystem::path m_partner_pack_root;
+    // By folder: "GxApps/<ID>" or "GxPartnerPack/<ID>".
+    std::unordered_map<std::string, App> m_apps;
+    // The plugins of the enabled apps, by name.
+    std::unordered_map<std::string, GuiCustomizationEntry> m_apps_cache;
     static void publish_filtered(
             const std::string *read_request, const std::vector<std::string> *read_request_split, const std::string &topic, const std::string &payload);
     void publish_chunk(const std::string &vrm_id, const std::string &app_name, const unsigned int chunk_no);
 public:
-    void scan();
+    explicit GuiCustomizations(const std::filesystem::path &apps_root = gx_apps_root,
+                               const std::filesystem::path &partner_pack_root = gx_partner_pack_root);
+    bool update(const Item &item);
+    bool clear();
     void publish_customizations(
             const std::string &vrm_id, const std::string *read_request, const std::vector<std::string> *read_request_split);
 };

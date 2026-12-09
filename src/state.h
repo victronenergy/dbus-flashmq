@@ -148,6 +148,8 @@ struct State
     std::vector<Network> local_nets;
 
     GuiCustomizations guiCustomizations;
+    // Whether the extension manager's items in the D-Bus message being handled changed the gui-v2 plugins.
+    bool gui_customizations_changed = false;
 
     State();
     ~State();
@@ -157,6 +159,7 @@ struct State
     Item &find_matching_active_item(const Item &item);
     Item &find_by_service_and_dbus_path(const std::string &service, const std::string &dbus_path);
     void attempt_to_process_delayed_changes();
+    void publish_gui_customizations_if_changed();
     void get_unique_id();
     void open();
     void scan_all_dbus_services();

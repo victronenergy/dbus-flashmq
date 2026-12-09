@@ -2,13 +2,13 @@
 
 #include <filesystem>
 #include <fstream>
-#include <chrono>
+#include <algorithm>
 #include "vendor/json.hpp"
 #include "vendor/flashmq_plugin.h"
 #include "utils.h"
 
-dbus_flashmq::GuiCustomizationEntry::GuiCustomizationEntry(const std::filesystem::path &dir_path) :
-    m_app_basename(dir_path.filename()),
+dbus_flashmq::GuiCustomizationEntry::GuiCustomizationEntry(const std::string &name, const std::filesystem::path &dir_path) :
+    m_app_basename(name),
     m_blob_file_path(get_blob_file_path(dir_path, m_app_basename)),
     m_sha256_hex(dbus_flashmq::hash_file(m_blob_file_path)),
     m_chunks(calculate_chunks(m_blob_file_path))
@@ -54,83 +54,78 @@ std::vector<dbus_flashmq::GuiCustomizationChunk> dbus_flashmq::GuiCustomizationE
     return result;
 }
 
-void dbus_flashmq::GuiCustomizations::scan()
+dbus_flashmq::GuiCustomizations::GuiCustomizations(const std::filesystem::path &apps_root, const std::filesystem::path &partner_pack_root) :
+    m_apps_root(apps_root),
+    m_partner_pack_root(partner_pack_root)
 {
-    try
-    {
-        scan_private();
-    }
-    catch (std::exception &ex)
-    {
-        flashmq_logf(LOG_ERROR, "Error in GuiCustomizations::scan: %s", ex.what());
-    }
 }
 
-void dbus_flashmq::GuiCustomizations::scan_private()
+/**
+ * @brief Record an app's /GxApps/<ID>/Enable or /GxApps/<ID>/GuiV2Plugins, or the same of /GxPartnerPack/<ID>, and load
+ * or drop its plugins to match.
+ * @return Whether the plugins to publish changed.
+ *
+ * A plugin whose file can't be read is logged and skipped until its app's items change again: the extension manager
+ * sets Enable only once an app's files are installed.
+ */
+bool dbus_flashmq::GuiCustomizations::update(const Item &item)
 {
-    if (!std::filesystem::exists(apps_path))
+    // An ItemsChanged entry with only a text or limits isn't a new value.
+    if (!item.get_value().value)
+        return false;
+
+    const std::string folder = item.get_gx_app_folder();
+    const std::filesystem::path dir = (folder.starts_with("GxPartnerPack/") ? m_partner_pack_root : m_apps_root) / folder;
+    App &app = m_apps[folder];
+    const std::vector<std::string> before = app.enabled ? app.plugins : std::vector<std::string>();
+
+    if (item.is_gx_app_enable())
+        app.enabled = item.is_enabled();
+    else
+        app.plugins = item.get_string_list();
+
+    const std::vector<std::string> after = app.enabled ? app.plugins : std::vector<std::string>();
+    bool changed = false;
+
+    for (const std::string &name : before)
     {
-        m_apps_cache.reset();
-        m_apps_cache_hash.reset();
-        return;
+        if (std::find(after.begin(), after.end(), name) == after.end())
+            changed = m_apps_cache.erase(name) > 0 || changed;
     }
 
-    const auto real_hash = get_cache_key();
-
-    if (m_apps_cache_hash == real_hash)
-        return;
-
-    m_apps_cache.emplace();
-
-    std::filesystem::path appdir = apps_path;
-
-    for (const auto &entry : std::filesystem::directory_iterator(appdir))
+    for (const std::string &name : after)
     {
+        if (m_apps_cache.contains(name))
+            continue;
+
         try
         {
-            GuiCustomizationEntry app(entry);
-            m_apps_cache.value().try_emplace(app.m_app_basename, app);
+            m_apps_cache.try_emplace(name, name, dir);
+            changed = true;
         }
-        catch(std::exception &ex)
+        catch (std::exception &ex)
         {
-            flashmq_logf(LOG_ERROR, "Error indexing app '%s': %s", entry.path().filename().c_str(), ex.what());
+            flashmq_logf(LOG_ERROR, "Error indexing gui-v2 plugin '%s': %s", name.c_str(), ex.what());
         }
     }
 
-    m_apps_cache_hash = real_hash;
+    // Removing an app makes its values invalid: nothing left to remember.
+    if (!app.enabled && app.plugins.empty())
+        m_apps.erase(folder);
+
+    return changed;
 }
 
-std::optional<size_t> dbus_flashmq::GuiCustomizations::get_cache_key()
+/**
+ * @brief Forget all apps, as when the extension manager goes away.
+ * @return Whether the plugins to publish changed.
+ */
+bool dbus_flashmq::GuiCustomizations::clear()
 {
-    std::optional<size_t> result;
-    const std::string apps_path_string(apps_path);
-
-    try
-    {
-        for (const auto& entry : std::filesystem::recursive_directory_iterator(apps_path_string, std::filesystem::directory_options::follow_directory_symlink))
-        {
-            if (!std::filesystem::is_regular_file(entry.status()))
-                continue;
-
-            const auto current_time = std::filesystem::last_write_time(entry);
-            auto current_time2 = std::chrono::clock_cast<std::chrono::system_clock>(current_time).time_since_epoch().count();
-
-            const std::string path_as_string = entry.path().string();
-            size_t addition = std::hash<std::string>()(path_as_string);
-            addition ^= std::hash<decltype(current_time2)>()(current_time2);
-
-            if (!result)
-                result.emplace();
-
-            result = result.value() ^ addition;
-        }
-    }
-    catch (std::exception &ex)
-    {
-        flashmq_logf(LOG_WARNING, "Can't obtain most recent file time in '%s': %s", apps_path_string.c_str(), ex.what());
-    }
-
-    return result;
+    const bool changed = !m_apps_cache.empty();
+    m_apps.clear();
+    m_apps_cache.clear();
+    return changed;
 }
 
 void dbus_flashmq::GuiCustomizations::publish_filtered(
@@ -152,7 +147,7 @@ void dbus_flashmq::GuiCustomizations::publish_filtered(
 
 void dbus_flashmq::GuiCustomizations::publish_chunk(const std::string &vrm_id, const std::string &app_name, const unsigned int chunk_no)
 {
-    const auto &app = m_apps_cache.value().at(app_name);
+    const auto &app = m_apps_cache.at(app_name);
 
     if (chunk_no >= app.m_chunks.size())
         return;
@@ -176,11 +171,6 @@ void dbus_flashmq::GuiCustomizations::publish_customizations(
 {
     try
     {
-        scan_private();
-
-        if (!m_apps_cache)
-            return;
-
         if (read_request_split && read_request_split->size() == 7 && read_request_split->at(2) == "GuiCustomizations" && read_request_split->at(5) == "Chunks")
         {
             const unsigned int chunkno{value_to_int_ranged<unsigned int>(read_request_split->at(6))};
@@ -191,7 +181,7 @@ void dbus_flashmq::GuiCustomizations::publish_customizations(
         {
             nlohmann::json apps_list = nlohmann::json::array({});
 
-            for (auto &pair : m_apps_cache.value())
+            for (auto &pair : m_apps_cache)
             {
                 auto obj = nlohmann::json::object();
                 obj["name"] = pair.first;
@@ -208,7 +198,7 @@ void dbus_flashmq::GuiCustomizations::publish_customizations(
         {
             nlohmann::json info = nlohmann::json::object();
 
-            for (auto &pair : m_apps_cache.value())
+            for (auto &pair : m_apps_cache)
             {
                 std::ostringstream base_path_oss;
                 base_path_oss << "N/" << vrm_id << "/GuiCustomizations/Apps/" << pair.first;

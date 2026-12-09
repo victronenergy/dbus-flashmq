@@ -116,6 +116,19 @@ void State::add_dbus_to_mqtt_mapping(const std::string &service, std::unordered_
     }
 
     attempt_to_process_delayed_changes();
+    publish_gui_customizations_if_changed();
+}
+
+/**
+ * @brief Publish the gui-v2 plugins once for all the extension manager's items of a D-Bus message, if they changed.
+ *
+ * One ItemsChanged that disables 15 apps then publishes one Applist, not 15 that each list one plugin fewer.
+ */
+void State::publish_gui_customizations_if_changed()
+{
+    if (this->gui_customizations_changed && this->alive)
+        this->guiCustomizations.publish_customizations(this->unique_vrm_id, nullptr, nullptr);
+    this->gui_customizations_changed = false;
 }
 
 /**
@@ -141,6 +154,9 @@ void State::add_dbus_to_mqtt_mapping(const std::string &service, ServiceIdentifi
         this->mqtt_local_mode = parseMqttLocal(fully_mapped_item.get_value().value.as_int<int>());
         this->disconnect_all_applicable_lan_clients(this->mqtt_local_mode);
     }
+
+    if (fully_mapped_item.is_gx_app_enable() || fully_mapped_item.is_gx_app_gui_plugins())
+        this->gui_customizations_changed = this->guiCustomizations.update(fully_mapped_item) || this->gui_customizations_changed;
 
     if (this->alive || fully_mapped_item.should_be_retained() || force_publish)
         fully_mapped_item.publish();
@@ -245,9 +261,14 @@ void State::attempt_to_process_delayed_changes()
         Item &item = find_matching_active_item(i.item);
         item.set_value(i.item.get_value());
 
+        if (item.is_gx_app_enable() || item.is_gx_app_gui_plugins())
+            this->gui_customizations_changed = this->guiCustomizations.update(item) || this->gui_customizations_changed;
+
         if (this->alive)
             item.publish();
     }
+
+    publish_gui_customizations_if_changed();
 }
 
 void State::open()
@@ -902,6 +923,9 @@ void State::remove_dbus_service(const std::string &service)
 
     dbus_service_items.erase(service);
     service_names_to_instance.erase(service);
+
+    if (service == "com.victronenergy.extensionmanager" && this->guiCustomizations.clear() && this->alive)
+        this->guiCustomizations.publish_customizations(this->unique_vrm_id, nullptr, nullptr);
 
     {
         // Looping over values because it's the best way to guarantee we find it.
