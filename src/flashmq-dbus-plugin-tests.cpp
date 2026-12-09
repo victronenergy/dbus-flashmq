@@ -1,6 +1,10 @@
 #include <sys/epoll.h>
 #include <cstring>
 #include <variant>
+#include <filesystem>
+#include <fstream>
+#include <algorithm>
+#include <unistd.h>
 
 #include "flashmq-dbus-plugin-tests.h"
 #include "vendor/flashmq_plugin.h"
@@ -216,6 +220,194 @@ int gx_app_item_tests()
     return 0;
 }
 
+/**
+ * @brief Points State at a fresh apps folder and records what's published, and puts both back however the test
+ * returns.
+ */
+class GuiPluginsFixture
+{
+    State *const state;
+    const bool alive_org;
+
+public:
+    const std::string service = "com.victronenergy.extensionmanager";
+    const std::filesystem::path apps = std::filesystem::temp_directory_path() / ("dbus-flashmq-gui-test-" + std::to_string(getpid()));
+    std::vector<std::pair<std::string, std::string>> published;
+
+    GuiPluginsFixture(State *state) :
+        state(state),
+        alive_org(state->alive)
+    {
+        state->alive = true;
+        state->guiCustomizations = GuiCustomizations(apps / "run", apps / "conf");
+        TesterGlobals::getInstance()->published = &published;
+    }
+
+    ~GuiPluginsFixture()
+    {
+        state->remove_dbus_service(service);
+        TesterGlobals::getInstance()->published = nullptr;
+        state->guiCustomizations = GuiCustomizations();
+        state->alive = alive_org;
+        std::filesystem::remove_all(apps);
+    }
+
+    GuiPluginsFixture(const GuiPluginsFixture &) = delete;
+    GuiPluginsFixture &operator=(const GuiPluginsFixture &) = delete;
+
+    // Install a plugin file as the extension manager does, in a folder like "GxApps/<ID>" below its collection's root.
+    void install(const std::string &folder, const std::string &plugin, const std::string &content)
+    {
+        const std::filesystem::path dir = apps / (folder.starts_with("GxPartnerPack/") ? "conf" : "run") / folder / "gui-v2";
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / (plugin + ".json")) << content;
+    }
+
+    // The extension manager's reply to GetItems (instance not yet known), or an ItemsChanged signal.
+    void receive(const std::vector<std::pair<std::string, TestDbusValue>> &values, bool items_changed_signal = true)
+    {
+        published.clear();
+        auto items = items_changed(service, values);
+        state->add_dbus_to_mqtt_mapping(service, items, items_changed_signal);
+    }
+
+    // The payloads published to N/<vrm>/GuiCustomizations/<path> since the last receive or request.
+    std::vector<std::string> payloads(const std::string &path) const
+    {
+        std::vector<std::string> result;
+        for (const auto &[topic, payload] : published)
+            if (topic == "N/" + state->unique_vrm_id + "/GuiCustomizations/" + path)
+                result.push_back(payload);
+        return result;
+    }
+
+    // The names in each Applist published since the last receive or request.
+    std::vector<std::vector<std::string>> applists() const
+    {
+        std::vector<std::vector<std::string>> result;
+        for (const std::string &payload : payloads("Applist"))
+        {
+            std::vector<std::string> &names = result.emplace_back();
+            for (const auto &each : nlohmann::json::parse(payload))
+                names.push_back(each["name"]);
+            std::sort(names.begin(), names.end());
+        }
+        return result;
+    }
+
+    // Ask as gui-v2 does: R/<vrm>/GuiCustomizations[/<path>].
+    void request(const std::string &path = "")
+    {
+        published.clear();
+        const std::string topic = "R/" + state->unique_vrm_id + "/GuiCustomizations" + (path.empty() ? "" : "/" + path);
+        state->handle_read(topic, splitToVector(topic, '/'));
+    }
+
+    std::string info(const std::string &plugin)
+    {
+        request();
+        const std::vector<std::string> infos = payloads("Apps/" + plugin + "/info");
+        return infos.empty() ? "" : infos.back();
+    }
+
+    // The names in the last Applist published since the last receive or request.
+    std::vector<std::string> last_applist() const
+    {
+        const std::vector<std::vector<std::string>> all = applists();
+        return all.empty() ? std::vector<std::string>{"(none published)"} : all.back();
+    }
+
+    std::string chunk(const std::string &plugin, int chunk_no)
+    {
+        const std::string path = "Apps/" + plugin + "/Chunks/" + std::to_string(chunk_no);
+        request(path);
+        const std::vector<std::string> chunks = payloads(path);
+        return chunks.empty() ? "" : chunks.back();
+    }
+};
+
+int gui_plugin_tests(State *state)
+{
+    using Plugins = std::vector<std::string>;
+    using Applists = std::vector<std::vector<std::string>>;
+    GuiPluginsFixture f(state);
+    f.install("GxApps/first", "first.A", "first-a");
+    f.install("GxApps/first", "first.B", "first-b");
+    f.install("GxApps/second", "second.Main", std::string(4096, 'x') + "second");
+    f.install("GxApps/third", "third.Main", "third");
+
+    // Before the extension manager is known: an empty list.
+    f.request();
+    FMQ_COMPARE(f.applists(), (Applists{{}}));
+
+    // Its GetItems reply has every app: the listed plugins of enabled apps. "broken"'s file is missing.
+    f.receive({{"/DeviceInstance", 0},
+               {"/GxApps/first/Enable", 1}, {"/GxApps/first/GuiV2Plugins", Plugins{"first.A", "first.B"}},
+               {"/GxApps/second/Enable", 0}, {"/GxApps/second/GuiV2Plugins", Plugins{"second.Main"}},
+               {"/GxApps/third/Enable", 1}, {"/GxApps/third/GuiV2Plugins", Plugins{"third.Main"}},
+               {"/GxApps/broken/Enable", 1}, {"/GxApps/broken/GuiV2Plugins", Plugins{"broken.Main"}}}, false);
+    FMQ_COMPARE(f.applists(), (Applists{{"first.A", "first.B", "third.Main"}}));
+
+    // So does a signal changing several apps: one Applist for the whole message.
+    f.receive({{"/GxApps/first/Enable", 0}, {"/GxApps/third/Enable", 0}});
+    FMQ_COMPARE(f.applists(), Applists{{}});
+    f.receive({{"/GxApps/first/Enable", 1}});
+    FMQ_COMPARE(f.applists(), (Applists{{"first.A", "first.B"}}));
+
+    // Enabling an app publishes at once; its plugin, of two chunks, can be fetched.
+    f.receive({{"/GxApps/second/Enable", 1}});
+    FMQ_COMPARE(f.applists(), (Applists{{"first.A", "first.B", "second.Main"}}));
+    FMQ_COMPARE(nlohmann::json::parse(f.info("second.Main"))["chunk_count"], 2);
+    FMQ_COMPARE(f.chunk("second.Main", 1), R"({"base64":"c2Vjb25k"})");
+
+    // A value that didn't change publishes nothing.
+    f.receive({{"/GxApps/first/Enable", 1}});
+    FMQ_COMPARE(f.applists(), Applists{});
+
+    // A loaded plugin isn't read again while its app stays enabled.
+    const std::string first_a_info = f.info("first.A");
+    f.install("GxApps/first", "first.A", "changed");
+    f.receive({{"/GxApps/second/Enable", 0}});
+    FMQ_COMPARE(f.applists(), (Applists{{"first.A", "first.B"}}));
+    FMQ_COMPARE(f.info("first.A"), first_a_info);
+
+    // A plugin no longer listed is dropped.
+    f.receive({{"/GxApps/first/GuiV2Plugins", Plugins{"first.A"}}});
+    FMQ_COMPARE(f.applists(), (Applists{{"first.A"}}));
+
+    // Disabling drops an app's plugins; enabling it again reads its files again.
+    f.receive({{"/GxApps/first/Enable", 0}});
+    FMQ_COMPARE(f.applists(), (Applists{{}}));
+    f.receive({{"/GxApps/first/Enable", 1}});
+    FMQ_COMPARE(f.applists(), (Applists{{"first.A"}}));
+    FMQ_COMPARE(f.info("first.A") != first_a_info, true);
+    FMQ_COMPARE(f.chunk("first.A", 0), R"({"base64":"Y2hhbmdlZA=="})");
+
+    // Removing an app makes its values invalid.
+    f.receive({{"/GxApps/second/Enable", 1}});
+    f.receive({{"/GxApps/second/Enable", std::monostate()}, {"/GxApps/second/GuiV2Plugins", std::monostate()}});
+    FMQ_COMPARE(f.applists(), (Applists{{"first.A"}}));
+
+    // The partner pack is read from its own root, and an <ID> there is separate from the same <ID> in apps.
+    f.install("GxPartnerPack/first", "first.Branding", "branding");
+    f.receive({{"/GxPartnerPack/first/Enable", 1}, {"/GxPartnerPack/first/GuiV2Plugins", Plugins{"first.Branding"}}});
+    FMQ_COMPARE(f.applists(), (Applists{{"first.A", "first.Branding"}}));
+    FMQ_COMPARE(f.chunk("first.Branding", 0), R"({"base64":"YnJhbmRpbmc="})");
+    f.receive({{"/GxApps/first/Enable", 0}});
+    FMQ_COMPARE(f.applists(), (Applists{{"first.Branding"}}));
+    f.receive({{"/GxApps/first/Enable", 1}});
+    FMQ_COMPARE(f.applists(), (Applists{{"first.A", "first.Branding"}}));
+    f.receive({{"/GxPartnerPack/first/Enable", 0}});
+    FMQ_COMPARE(f.applists(), (Applists{{"first.A"}}));
+
+    // The extension manager going away drops everything.
+    f.published.clear();
+    state->remove_dbus_service(f.service);
+    FMQ_COMPARE(f.applists(), (Applists{{}}));
+
+    return 0;
+}
+
 int pre_event_loop_test(void *data)
 {
     FMQ_COMPARE(true, true);
@@ -223,6 +415,7 @@ int pre_event_loop_test(void *data)
     integration_permission_tests(data);
     read_only_vrm_mode_tests(data);
     gx_app_item_tests();
+    gui_plugin_tests(static_cast<State*>(data));
 
     return 0;
 }
@@ -254,7 +447,6 @@ int main(int argc, char **argv)
 
     struct epoll_event events[MAX_EVENTS];
     memset(&events, 0, sizeof (struct epoll_event)*MAX_EVENTS);
-
 
     while (true)
     {

@@ -38,6 +38,9 @@ public:
     int epoll_fd = -1;
     QueuedTasks delayedTasks;
 
+    // When set, flashmq_publish_message() also appends each topic and payload here, for a test to check.
+    std::vector<std::pair<std::string, std::string>> *published = nullptr;
+
     static TesterGlobals *getInstance();
     void pollExternalFd(int fd, uint32_t events, const std::weak_ptr<void> &p);
     void pollExternalRemove(int fd);
