@@ -78,6 +78,11 @@ public:
     bool is_pincode() const;
     bool is_vrm_portal_mode() const;
     bool is_mqtt_local() const;
+    bool is_gx_app_enable() const;
+    bool is_gx_app_gui_plugins() const;
+    std::string get_gx_app_folder() const;
+    bool is_enabled() const;
+    std::vector<std::string> get_string_list() const;
 };
 
 }

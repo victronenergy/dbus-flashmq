@@ -416,6 +416,71 @@ bool Item::is_mqtt_local() const
     return short_service_name.service_type() == "settings" && path.get() == "/Settings/Services/MqttLocal";
 }
 
+// Whether path is com.victronenergy.extensionmanager's /GxApps/<ID>/<leaf> or /GxPartnerPack/<ID>/<leaf>, leaf starting with '/'.
+static bool is_gx_app_path(const std::string &service, const std::string &p, std::string_view leaf)
+{
+    if (service != "com.victronenergy.extensionmanager" || !p.ends_with(leaf))
+        return false;
+
+    for (const std::string_view prefix : {"/GxApps/", "/GxPartnerPack/"})
+    {
+        const size_t slash = p.find('/', prefix.size());
+        if (p.starts_with(prefix) && slash > prefix.size() && slash == p.size() - leaf.size())
+            return true;
+    }
+    return false;
+}
+
+/**
+ * @brief Whether this is com.victronenergy.extensionmanager's /GxApps/<ID>/Enable: whether the app is in use.
+ */
+bool Item::is_gx_app_enable() const
+{
+    return is_gx_app_path(get_service_name(), path.get(), "/Enable");
+}
+
+/**
+ * @brief Whether this is com.victronenergy.extensionmanager's /GxApps/<ID>/GuiV2Plugins: the names of the app's gui-v2 plugins.
+ */
+bool Item::is_gx_app_gui_plugins() const
+{
+    return is_gx_app_path(get_service_name(), path.get(), "/GuiV2Plugins");
+}
+
+/**
+ * @brief The "GxApps/<ID>" or "GxPartnerPack/<ID>" of an extension manager item's path: its folder below its collection's root.
+ */
+std::string Item::get_gx_app_folder() const
+{
+    const std::string &p = path.get();
+    return p.substr(1, p.rfind('/') - 1);
+}
+
+/**
+ * @brief Whether the value is 1. An invalid value, as sent when the path goes, isn't.
+ */
+bool Item::is_enabled() const
+{
+    return value.value.as_int<int>() == 1;
+}
+
+/**
+ * @brief The strings in the value. An invalid value, as sent when the path goes, has none.
+ */
+std::vector<std::string> Item::get_string_list() const
+{
+    std::vector<std::string> result;
+    if (value.value.get_type() != VeVariantType::Array)
+        return result;
+
+    for (const auto &each : value.value.as_json_value())
+    {
+        if (each.is_string())
+            result.push_back(each.get<std::string>());
+    }
+    return result;
+}
+
 
 
 
