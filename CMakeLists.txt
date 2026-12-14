@@ -14,7 +14,7 @@ endif()
 
 project(flashmq-dbus-plugin VERSION 0.0.1 LANGUAGES CXX)
 
-add_compile_options(-Wall -Wextra -Wconversion -Wsign-conversion -Wno-psabi)
+add_compile_options(-Wall -Wextra -Wconversion -Wsign-conversion -Wno-psabi -Werror=format -Werror=format-security -Werror=format-nonliteral)
 
 include(GNUInstallDirs)
 

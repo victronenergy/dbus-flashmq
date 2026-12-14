@@ -40,7 +40,7 @@ dbus_bool_t dbus_flashmq::dbus_add_watch_function(DBusWatch *watch, void *data)
     }
     catch (std::exception &ex)
     {
-        flashmq_logf(LOG_ERR, ex.what());
+        flashmq_logf(LOG_ERR, "%s", ex.what());
         return false;
     }
 
@@ -70,7 +70,7 @@ void dbus_flashmq::dbus_remove_watch_function(DBusWatch *watch, void *data)
     }
     catch (std::exception &ex)
     {
-        flashmq_logf(LOG_ERR, ex.what());
+        flashmq_logf(LOG_ERR, "%s", ex.what());
     }
 }
 
@@ -115,7 +115,7 @@ dbus_bool_t dbus_flashmq::dbus_add_timeout_function(DBusTimeout *timeout, void *
     }
     catch (std::exception &ex)
     {
-        flashmq_logf(LOG_ERR, ex.what());
+        flashmq_logf(LOG_ERR, "%s", ex.what());
         return false;
     }
 
@@ -134,7 +134,7 @@ void dbus_flashmq::dbus_remove_timeout_function(DBusTimeout *timeout, void *data
     }
     catch (std::exception &ex)
     {
-        flashmq_logf(LOG_ERR, ex.what());
+        flashmq_logf(LOG_ERR, "%s", ex.what());
     }
 }
 
@@ -195,7 +195,7 @@ void dbus_flashmq::dbus_pending_call_notify(DBusPendingCall *pending, void *data
         }
         catch (std::exception &ex)
         {
-            flashmq_logf(LOG_ERR, ex.what());
+            flashmq_logf(LOG_ERR, "%s", ex.what());
         }
     }
 }

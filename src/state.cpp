@@ -865,7 +865,7 @@ void State::scan_dbus_service(const std::string &service)
         if (msg_type == DBUS_MESSAGE_TYPE_ERROR)
         {
             std::string error = dbus_message_get_error_name_safe(msg);
-            flashmq_logf(LOG_ERR, error.c_str());
+            flashmq_logf(LOG_ERR, "%s", error.c_str());
             return;
         }
 
@@ -938,8 +938,7 @@ void State::setDispatchable()
     uint64_t one = 1;
     if (write(dispatch_event_fd, &one, sizeof(uint64_t)) < 0)
     {
-        const char *err = strerror(errno);
-        flashmq_logf(LOG_ERR, err);
+        flashmq_logf(LOG_ERR, "%s", strerror(errno));
     }
 }
 

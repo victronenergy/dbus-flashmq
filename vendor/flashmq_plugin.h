@@ -121,7 +121,7 @@ enum class ExtendedAuthStage
  *
  * FlashMQ makes no distinction between INFO and NOTICE.
  */
-void flashmq_logf(int level, const char *str, ...);
+void flashmq_logf(int level, const char *str, ...) __attribute__((format(printf, 2, 3)));
 
 /**
  * @brief The ServerDisconnectReasons enum lists the possible values to initiate client disconnect with.

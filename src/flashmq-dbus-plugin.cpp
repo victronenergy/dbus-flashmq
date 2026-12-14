@@ -729,8 +729,7 @@ void flashmq_plugin_poll_event_received(void *thread_data, int fd, uint32_t even
         }
         else
         {
-            const char *err = strerror(errno);
-            flashmq_logf(LOG_ERR, err);
+            flashmq_logf(LOG_ERR, "%s", strerror(errno));
         }
 
         return;
