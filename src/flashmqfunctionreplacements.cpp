@@ -105,6 +105,9 @@ void flashmq_publish_message(const std::string &topic, const uint8_t qos, const 
     (void)contentType; (void)userProperties;
 
     std::cout << "DUMMY: " << topic << ": " << payload << std::endl;
+
+    if (TesterGlobals::getInstance()->published)
+        TesterGlobals::getInstance()->published->emplace_back(topic, payload);
 }
 
 /**
